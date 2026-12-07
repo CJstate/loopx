@@ -11,7 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import re
 
-from .review_body import FENCE_CLOSE, FENCE_OPEN
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 
 _HTML_TAG_NAME_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 _HTML_CLOSE_TAG_PATTERN = re.compile(r"</[A-Za-z][A-Za-z0-9-]*[ \t\r\n]*>")
@@ -195,7 +196,7 @@ def _strip_html_comments_line(line: str, comment_open: bool) -> tuple[str, bool]
     return "".join(visible_parts), comment_open
 
 
-def _visible_lines_with_block_breaks(body: str) -> list[tuple[int, str, bool, bool]]:
+def visible_markdown_lines(body: str) -> list[tuple[int, str, bool, bool]]:
     """Strip container prefixes, HTML comments, fenced code blocks, and CommonMark §4.6 HTML blocks.
 
     Uses a recursive CommonMark §5 container stack (arbitrary nesting of blockquotes and list items)
@@ -1049,7 +1050,7 @@ def extract_markdown_image_refs(body: object) -> list[str]:
     text = body if isinstance(body, str) else str(body or "")
     if not text.strip():
         return []
-    visible_entries = _visible_lines_with_block_breaks(text)
+    visible_entries = visible_markdown_lines(text)
     definitions, blocks = _extract_reference_definitions(visible_entries)
     refs: list[str] = []
     seen: set[str] = set()
