@@ -567,6 +567,7 @@ def build_goal_frontier_projection_from_summaries(
     agent_todo_summary: Payload | None, work_lane_contract: PayloadView | None,
     replan_obligation: PayloadView | None, acceptance_gaps: Sequence[PayloadView] | None = None,
     vision_wait_state: PayloadView | None = None, fallback_gaps: list[Payload] | None = None,
+    todo_backlog_hygiene: PayloadView | None = None,
     _frontier_counts: dict[str, int] | None = None,
 ) -> Payload:
     user_counts = _summary_task_counts(user_todo_summary)
@@ -591,6 +592,7 @@ def build_goal_frontier_projection_from_summaries(
         monitor_only_lane=monitor_only_lane, replan_obligation=replan_obligation,
         acceptance_gaps=acceptance_gaps, vision_wait_state=vision_wait_state, fallback_gaps=fallback_gaps,
         deferred_successors=_deferred_successors(agent_todo_summary, agent_id=agent_id),
+        todo_backlog_hygiene=todo_backlog_hygiene,
     )
     source_completeness, terminal_state = derive_goal_terminal_state(
         user_todo_summary=user_todo_summary, agent_todo_summary=agent_todo_summary, projection=projection,
@@ -767,6 +769,8 @@ def build_goal_frontier_projection_context_from_status(
     receipt_bound_replan_review: PayloadView | None = None,
     replan_explore_reader: Callable[[str, str | None], PayloadView | None] | None = None,
     preferred_todo_id: str | None = None,
+    todo_backlog_hygiene: PayloadView | None = None,
+    triaged_backlog_hygiene_digests: Sequence[str] | None = None,
 ) -> GoalFrontierProjectionContext:
     """Build the quota-facing goal-frontier read model.
 
@@ -937,12 +941,14 @@ def build_goal_frontier_projection_context_from_status(
         goal_acceptance_contract=_opt_dict(_as_dict(agent_todo_summary).get("goal_acceptance_contract")),
         receipt_bound_replan_obligation_id=receipt_bound_replan_obligation_id,
         preferred_todo_id=preferred_todo_id,
+        triaged_backlog_hygiene_digests=triaged_backlog_hygiene_digests,
     )
     goal_frontier_projection = build_goal_frontier_projection_from_summaries(
         goal_id=goal_id, agent_id=agent_id, user_todo_summary=user_todo_summary,
         agent_todo_summary=agent_todo_summary, work_lane_contract=work_lane_contract,
         replan_obligation=replan_obligation, acceptance_gaps=acceptance_gaps,
         vision_wait_state=vision_wait_state, fallback_gaps=declared_fallback_gaps,
+        todo_backlog_hygiene=todo_backlog_hygiene,
         _frontier_counts=frontier_counts,
     )
     if not autonomous_replan_is_required(replan_obligation) and (
