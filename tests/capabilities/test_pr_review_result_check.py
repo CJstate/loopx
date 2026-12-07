@@ -799,6 +799,10 @@ def test_semantic_change_needs_authorization_beyond_a_compression_target():
 
 @pytest.mark.parametrize("author_owned,verdict,title,valid", [
     (True, "APPROVE", "Approval conclusion (author-owned PR; GitHub blocks formal self-approval)", True),
+    (True, "APPROVE", "# Approval conclusion (author-owned PR; GitHub blocks formal self-approval)", True),
+    (True, "APPROVE", "**Approval conclusion (author-owned PR; GitHub blocks formal self-approval)**", True),
+    (True, "APPROVE", "> Approval conclusion (author-owned PR; GitHub blocks formal self-approval)", False),
+    (True, "APPROVE", "    Approval conclusion (author-owned PR; GitHub blocks formal self-approval)", False),
     (True, "APPROVE", "Approval conclusion", False),
     (True, "APPROVE", "", False),
     (True, "APPROVE", "Request changes conclusion (author-owned PR; GitHub blocks formal self-review)", False),

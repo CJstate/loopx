@@ -105,7 +105,26 @@ def author_owned_review_title_matches(body: str, verdict: str | None) -> bool:
         "APPROVE": AUTHOR_OWNED_APPROVAL_FALLBACK_TITLE,
         "REQUEST_CHANGES": AUTHOR_OWNED_REQUEST_CHANGES_FALLBACK_TITLE,
     }.get(verdict or "")
-    return bool(expected and expected in visible_review_text(body))
+    if expected is None:
+        return False
+    titles = {expected, f"**{expected}**", f"__{expected}__"}
+    heading = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+    lines = list(_visible_lines(body))
+    for index, line in enumerate(lines):
+        if re.match(r"^ {0,3}[^ \t]", line) is None:
+            continue
+        match = heading.fullmatch(line)
+        if match and match[1] in titles:
+            return True
+        if line.strip() not in titles:
+            continue
+        # A bare title is its own paragraph. In particular, an unprefixed
+        # line can still be a continuation of the preceding Markdown quote.
+        previous = lines[index - 1] if index else ""
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        if all(not neighbor.strip() or heading.fullmatch(neighbor) for neighbor in (previous, following)):
+            return True
+    return False
 
 
 def reviewer_declaration_lines(body: str) -> list[str]:

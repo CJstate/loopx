@@ -407,7 +407,8 @@ def _empty_commented_review_provenance(
 def _attach_review_provenance(row: dict[str, Any], details: dict[str, Any], *,
                               repository: str, number: str, cwd: Path | None,
                               run_gh_json: GitHubJsonRunner,
-                              model_review_coverage: bool = False) -> bool:
+                              model_review_coverage: bool = False,
+                              complete_review_history: bool = False) -> bool:
     author = row.get("author")
     author = author.get("login") if isinstance(author, dict) else None
     # This only avoids unnecessary provider reads. Eligibility belongs to TS;
@@ -417,7 +418,7 @@ def _attach_review_provenance(row: dict[str, Any], details: dict[str, Any], *,
     model_history_needed = (
         model_review_coverage and row.get("state") == "OPEN" and row.get("isDraft") is not True
     )
-    if not model_history_needed and not any(isinstance(review, dict)
+    if not (model_history_needed or complete_review_history) and not any(isinstance(review, dict)
             and isinstance(review.get("author"), dict) and review["author"].get("login")
             and review["author"]["login"].casefold() != author.casefold()
             for review in details["reviews"]):
@@ -496,6 +497,7 @@ def attach_pr_review_details(
     run_gh_json: GitHubJsonRunner = run_gh_json,
     wait_for_ci: bool = True,
     model_review_coverage: bool = False,
+    complete_review_history: bool = False,
 ) -> bool:
     """Attach complete per-PR details after the lightweight list scan."""
 
@@ -553,7 +555,8 @@ def attach_pr_review_details(
         details["files"] = detail_files
     if not _attach_review_provenance(row, details, repository=repository, number=number,
                                     cwd=cwd, run_gh_json=run_gh_json,
-                                    model_review_coverage=model_review_coverage):
+                                    model_review_coverage=model_review_coverage,
+                                    complete_review_history=complete_review_history):
         return False
     for key in detail_fields:
         row[key] = details[key]
@@ -673,6 +676,7 @@ def scan_github_pull_request_targets(
             **({"wait_for_ci": False} if not wait_for_ci else {}),
             **({"model_review_coverage": True} if model_review_coverage else {}),
             run_gh_json=run_gh_json,
+            complete_review_history=True,
         )
         if not details_ok:
             raise RuntimeError(f"target PR #{number} detail read was incomplete")

@@ -485,6 +485,68 @@ def test_scope_budget_counts_qualified_review_facts_and_ignores_quotes():
     assert github_source_module._scope_request_changes_count(pr | {"reviews": [{"state": "CHANGES_REQUESTED"}]}) is None
 
 
+@pytest.mark.parametrize("quote", ["block", "inline", "lazy_block"])
+def test_scope_budget_does_not_escalate_for_quoted_fallback_titles(tmp_path, quote):
+    reviews = []
+    for number in range(1, 6):
+        head = hex(number)[2:] * 40
+        fallback = _full_review_body(head, verdict="REQUEST_CHANGES", author_fallback=True)
+        title, content = fallback.split("\n", 1)
+        quoted_title = {
+            "block": f"> {title}",
+            "inline": f"The previous review contains the title {title} for this case.",
+            "lazy_block": f"> The previous review says\n{title}",
+        }[quote]
+        reviews.append({"state": "COMMENTED", "author": {"login": "contributor"},
+                        "commit": {"oid": head}, "body": f"{quoted_title}\n{content}"})
+    row = {
+        "changedFiles": 1, "additions": 1200, "deletions": 0,
+        "author": {"login": "contributor"}, "reviews": reviews, "reviews_complete": True,
+    }
+    budget = github_source_module._assess_exact_scope_budget(row, cwd=tmp_path)
+    assert budget["request_changes_rounds"] == 0
+    assert budget["status"] == "elevated_scope"
+
+
+@pytest.mark.parametrize("complete_history", [True, False])
+def test_exact_historical_scope_reads_author_only_review_history(tmp_path, complete_history):
+    row = _rows()[0] | {"state": "CLOSED", "additions": 1200, "deletions": 0,
+                        "author": {"login": "contributor"}}
+    body = _full_review_body(HEAD_1, verdict="REQUEST_CHANGES", author_fallback=True)
+    calls = []
+
+    def provider(args, *, cwd):
+        calls.append(args)
+        if args[0] == "api":
+            assert args == ["api", "--paginate", "--slurp", "repos/owner/repo/pulls/1/reviews?per_page=100"]
+            if not complete_history:
+                return {"message": "review history unavailable"}
+            return [[{"id": 10, "commit_id": HEAD_1, "html_url": "https://github.com/owner/repo/pull/1#review",
+                      "user": {"login": "contributor", "type": "User"}, "state": "COMMENTED", "body": body}]]
+        assert args[:2] == ["pr", "view"]
+        fields = set(args[args.index("--json") + 1].split(","))
+        if "number" in fields:
+            return dict(row)
+        details = _fake_run_gh_json(args, cwd=cwd) | row
+        details["reviews"] = [{"state": "COMMENTED", "author": {"login": "contributor"}, "body": body}]
+        return details
+
+    scan = github_source_module.scan_github_pull_request_targets(
+        repository="owner/repo", exact_heads=[f"1@{HEAD_1}"], cwd=tmp_path,
+        run_gh_json=provider, wait_for_ci=False,
+    )
+    budget = scan["pull_requests"][0]["scope_budget"]
+    assert budget["request_changes_rounds"] == (1 if complete_history else None)
+    assert sum(args[0] == "api" for args in calls) == 1
+
+    calls.clear()
+    ordinary = dict(row)
+    assert github_source_module.attach_pr_review_details(
+        ordinary, repository="owner/repo", cwd=tmp_path, run_gh_json=provider, wait_for_ci=False,
+    )
+    assert all(args[0] != "api" for args in calls)
+
+
 def test_exact_target_read_fails_closed_when_remote_head_changed(
     monkeypatch,
 ) -> None:
