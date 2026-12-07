@@ -160,6 +160,35 @@ def test_json_context_read_requires_room_for_the_smallest_failure(tmp_path, monk
     assert path.read_bytes() == raw
 
 
+@pytest.mark.parametrize(("invalid_args", "diagnostic"), [
+    (["--list-depth", "1"], "--list-depth requires context-read --list"),
+    (["--prepared-claim-operation-id", "premature-claim"], "requires quota context-project"),
+])
+def test_context_read_bounds_early_argument_failures(tmp_path, monkeypatch, capsys, invalid_args, diagnostic):
+    from loopx.cli_commands import quota_capture
+
+    path, raw, capture = captured_reader(tmp_path, {"stop": "Keep this capture unchanged."})
+    argv = ["--format", "json", "quota", "context-read", "--capture-file", str(path),
+        "--capture-sha256", capture.capture_sha256, *invalid_args, "--max-page-output-bytes"]
+    failure = '{"ok":false}'
+    minimum = len(failure) + len(os.linesep)
+
+    def unexpected_read(*_args, **_kwargs):
+        pytest.fail("invalid arguments must be rejected before reading")
+
+    monkeypatch.setattr(quota_capture, "read_context_capture", unexpected_read)
+    assert cli.main([*argv, str(minimum - 1)]) == 1
+    rejected = capsys.readouterr()
+    assert rejected.out == "" and f"at least {minimum} bytes" in rejected.err
+    assert cli.main([*argv, str(minimum)]) == 1
+    compact = capsys.readouterr()
+    assert compact.out == failure + "\n" and compact.err == ""
+    assert cli.main([*argv, "1024"]) == 1
+    detailed = capsys.readouterr()
+    assert diagnostic in json.loads(detailed.out)["reason"] and detailed.err == ""
+    assert path.read_bytes() == raw
+
+
 @pytest.mark.skipif(os.name != "posix", reason="execute the emitted POSIX reader command")
 @pytest.mark.parametrize("mode", ["explicit_cursor", "legacy_pinned_cursor", "session_lookup"])
 def test_selection_runtime_outage_retries_the_original_capture(tmp_path, monkeypatch, capsys, mode):

@@ -566,10 +566,25 @@ def handle_native_context_command(args: argparse.Namespace, *, print_payload: Ca
     """Dispatch captured reads and native lifecycle IO before quota authority access."""
     from . import quota_capture
 
-    if getattr(args, "prepared_claim_operation_id", None) is not None and args.quota_command != "context-project":
-        print_payload({"ok": False, "reason": "--prepared-claim-operation-id requires quota context-project"},
-                      args.format, str)
+    output_limit = getattr(args, "max_page_output_bytes", None)
+    has_output_limit = output_limit is not None
+    bounded_read = args.quota_command == "context-read" and args.format == "json" and has_output_limit
+    if bounded_read and 0 < output_limit < _MIN_CONTEXT_READ_OUTPUT_BYTES:
+        print(f"--max-page-output-bytes must be at least {_MIN_CONTEXT_READ_OUTPUT_BYTES} bytes for JSON context-read. "
+              "Increase the limit and retry the same capture.", file=sys.stderr)
         return 1
+
+    def fit_failure(payload: dict[str, Any]) -> dict[str, Any]:
+        if bounded_read and output_limit >= _MIN_CONTEXT_READ_OUTPUT_BYTES:
+            return _fit_context_read_failure(output_limit, payload)
+        return payload
+
+    def reject_input(reason: str, render: Callable[[Any], str] = str) -> int:
+        print_payload(fit_failure({"ok": False, "reason": reason}), args.format, render)
+        return 1
+
+    if getattr(args, "prepared_claim_operation_id", None) is not None and args.quota_command != "context-project":
+        return reject_input("--prepared-claim-operation-id requires quota context-project")
     if getattr(args, "scheduler_observation", False):
         from .quota_request import validate_scheduler_observation_request
 
@@ -579,28 +594,16 @@ def handle_native_context_command(args: argparse.Namespace, *, print_payload: Ca
             # reader, Turn, receipt or capture options.
             validate_scheduler_observation_request(args)
         except QuotaCommandValidationError as exc:
-            print_payload({"ok": False, "reason": str(exc)}, args.format, str)
-            return 1
+            return reject_input(str(exc))
         return None
     if getattr(args, "initial_read", False) and args.quota_command not in ("context-read", "context-project"):
-        print_payload({"ok": False, "reason": "--initial-read is only supported by context-read or JSON context-project"},
-                      args.format, str)
-        return 1
+        return reject_input("--initial-read is only supported by context-read or JSON context-project")
     list_depth = getattr(args, "list_depth", None)
     if list_depth is not None and (args.quota_command != "context-read" or not getattr(args, "list_fields", False)
             or type(list_depth) is not int or not 1 <= list_depth <= 8):
-        print_payload({"ok": False, "reason": "--list-depth requires context-read --list and an integer from 1 to 8"}, args.format, str)
-        return 1
+        return reject_input("--list-depth requires context-read --list and an integer from 1 to 8")
     if getattr(args, "list_fields", False) and args.quota_command != "context-read":
-        print_payload({"ok": False, "reason": "--list is only supported by context-read"}, args.format, str)
-        return 1
-    output_limit = getattr(args, "max_page_output_bytes", None)
-    has_output_limit = output_limit is not None
-    if (args.quota_command == "context-read" and args.format == "json"
-            and output_limit is not None and 0 < output_limit < _MIN_CONTEXT_READ_OUTPUT_BYTES):
-        print(f"--max-page-output-bytes must be at least {_MIN_CONTEXT_READ_OUTPUT_BYTES} bytes for JSON context-read. "
-              "Increase the limit and retry the same capture.", file=sys.stderr)
-        return 1
+        return reject_input("--list is only supported by context-read")
     settlement_output = (args.quota_command == "spend-slot" and args.format == "json"
         and bool(getattr(args, "turn_instance_id", None)) and bool(getattr(args, "agent_id", None)))
     budget_scope_error = ("max-page-output-bytes is only supported by JSON context-read "
@@ -618,9 +621,7 @@ def handle_native_context_command(args: argparse.Namespace, *, print_payload: Ca
         try:
             apply_context_machine_options(args, registry_path=registry_path, runtime_root_arg=runtime_root_arg)
         except (OSError, ValueError, TypeError) as exc:
-            print_payload({"ok": False, "reason": str(exc)}, args.format,
-                lambda value: json.dumps(value, ensure_ascii=False, indent=2))
-            return 1
+            return reject_input(str(exc), lambda value: json.dumps(value, ensure_ascii=False, indent=2))
     if has_output_limit and settlement_output:
         try:
             quota_capture.private_capture_uid()
@@ -697,9 +698,8 @@ def handle_native_context_command(args: argparse.Namespace, *, print_payload: Ca
             reader_argv=current_loopx_cli_argv(),
             delivery_proof=delivery_proof,
         )
-        if (payload.get("ok") is False and args.format == "json"
-                and output_limit is not None and output_limit >= _MIN_CONTEXT_READ_OUTPUT_BYTES):
-            payload = _fit_context_read_failure(output_limit, payload)
+        if payload.get("ok") is False:
+            payload = fit_failure(payload)
         print_payload(payload, args.format, lambda value: str(value.get("content", value.get("reason", ""))))
         sys.stdout.flush()
         if payload.get("ok") is True:
