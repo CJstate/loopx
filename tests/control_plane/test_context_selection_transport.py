@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shlex
+import subprocess
 import tempfile
 
 import pytest
@@ -14,6 +15,7 @@ from loopx.control_plane.quota import turn_envelope
 from loopx.control_plane.turn_driver.decision_capture import (
     context_capture_read_command,
     context_selection_binding,
+    read_context_read_reference,
     write_context_read_reference,
     write_decision_capture,
 )
@@ -214,7 +216,8 @@ def test_selection_runtime_outage_retries_the_original_capture(tmp_path, monkeyp
 
 
 @pytest.mark.skipif(os.name != "posix", reason="execute the emitted POSIX reader command")
-def test_selection_runtime_outage_fits_the_original_cli_output_budget(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("source", ["explicit", "session"])
+def test_selection_runtime_outage_fits_the_original_cli_output_budget(tmp_path, monkeypatch, capsys, source):
     directory = tmp_path / ("a" * 180) / ("b" * 180) / ("c" * 180)
     directory.mkdir(parents=True)
     path, raw, capture = captured_reader(directory, {"stop": "保留原捕获。"})
@@ -222,9 +225,24 @@ def test_selection_runtime_outage_fits_the_original_cli_output_budget(tmp_path, 
     command = context_capture_read_command(path, capture.capture_sha256, select=["/stop"], page_bytes=256)
     argv = shlex.split(command)
     args = argv[argv.index("--format"):]
+    if source == "session":
+        context = tmp_path / "native"
+        context.mkdir(mode=0o700)
+        session_state = context / "session.json"
+        session = {"session_id": "fixture-session", "cwd": str(tmp_path), "recovery": {
+            "path": str(path), "sha256": capture.capture_sha256,
+            "goal_id": "fixture-goal", "agent_id": "fixture-agent",
+        }}
+        write_decision_capture(session_state, session)
+        session_before = session_state.read_bytes()
+        monkeypatch.setenv("CODEX_THREAD_ID", session["session_id"])
+        args = ["--format", "json", "quota", "context-read",
+            "--codex-context-dir", str(context), "--goal-id", "fixture-goal", "--agent-id", "fixture-agent",
+            "--select", "/stop", "--page-bytes", "256"]
     assert cli.main(args) == 0
     normal = capsys.readouterr().out
-    assert json.loads(normal)["eof"]
+    original = json.loads(normal)
+    assert original["eof"]
     budget = len(normal.encode("utf-8")) + 8
     args += ["--max-page-output-bytes", str(budget)]
 
@@ -239,10 +257,29 @@ def test_selection_runtime_outage_fits_the_original_cli_output_budget(tmp_path, 
     failure = json.loads(output)
     assert len(output.encode("utf-8")) <= budget
     assert failure["ok"] is False and failure["diagnostic_code"] == "runtime_request_failed"
-    assert "recovery_command" not in failure
-    assert "retry" in failure["recovery"] and "same capture" in failure["recovery"]
     assert "private-directory-name" not in output
-    assert cli.main(args) == 0
-    restored = capsys.readouterr().out
-    assert restored == normal
+    if source == "session":
+        retry = shlex.split(failure["recovery_command"])
+        assert "--reference-file" in retry and "--codex-context-dir" not in retry
+        _, reference = read_context_read_reference(retry[retry.index("--reference-file") + 1])
+        assert (reference["path"], reference["sha256"]) == (str(path.resolve()), original["sha256"])
+        assert session_state.read_bytes() == session_before
+        other = tmp_path / "other.json"
+        other_digest = write_decision_capture(other, {"stop": "New session capture"})
+        session["recovery"].update(path=str(other), sha256=other_digest)
+        write_decision_capture(session_state, session, publish=os.replace)
+        assert cli.main(args) == 0
+        assert json.loads(capsys.readouterr().out)["sha256"] == other_digest
+        restored = subprocess.run(retry, check=True, capture_output=True, timeout=30).stdout.decode("utf-8")
+        page = json.loads(restored)
+        assert page["eof"] and page["offset"] == original["offset"]
+        assert page["content"] == original["content"]
+        assert hashlib.sha256(page["content"].encode()).hexdigest() == original["selection_sha256"]
+    else:
+        assert "recovery_command" not in failure
+        assert "retry" in failure["recovery"] and "same capture" in failure["recovery"]
+        assert cli.main(args) == 0
+        restored = capsys.readouterr().out
+        assert restored == normal
+    assert len(restored.encode("utf-8")) <= budget
     assert path.read_bytes() == raw

@@ -460,13 +460,13 @@ def read_context_capture(args: argparse.Namespace, *, presentation: dict[str, An
                     "recovery": ("Use recovery_command to read the original capture from offset zero; "
                         if initial_read else "Use recovery_command to restart the original selected read from offset zero; ")
                     + "this read performs no guard, admission or spend."}
-            except EffectRuntimeStartupError:
+            except EffectRuntimeStartupError as startup_error:
                 # Retry the verified source, even if the native session later
                 # points to another capture. Pinned references own their scope.
                 unpinned = pinned_selection is None
                 compact = bound_route is not None
-                runtime_retry_command = context_capture_read_command(
-                    path, digest, offset=offset,
+                retry_options: dict[str, Any] = dict(
+                    offset=offset,
                     page_bytes=args.page_bytes if compact else size,
                     max_page_output_bytes=getattr(args, "max_page_output_bytes", None) if compact else output_limit,
                     select=selectors if unpinned else None,
@@ -476,6 +476,21 @@ def read_context_capture(args: argparse.Namespace, *, presentation: dict[str, An
                     initial_read=initial_read if unpinned else False,
                     reference_file=reference_file, reader_argv=reader_argv, compact=compact,
                 )
+                runtime_retry_command = context_capture_read_command(path, digest, **retry_options)
+                if context_dir and output_limit is not None and _page_output_size({
+                    "ok": False, "schema_version": "context_capture_page_v1",
+                    "diagnostic_code": startup_error.diagnostic_code, "recovery_command": runtime_retry_command,
+                }) > output_limit:
+                    from ..control_plane.turn_driver.codex_context import write_codex_context_retry_reference
+
+                    try:
+                        route = validate_context_reader_route(reader_argv or current_loopx_cli_argv())
+                        retry_reference = write_codex_context_retry_reference(context_dir, path, digest, route)
+                        runtime_retry_command = context_capture_read_command(path, digest, **{
+                            **retry_options, "reference_file": retry_reference, "reader_argv": route, "compact": True,
+                        })
+                    except (OSError, ValueError):
+                        pass  # The verified original may only be accessible through an already pinned route.
                 raise
             if rejection := plan.get("rejected_selection"):
                 # TS alone resolves the nearest container. Reuse the original
@@ -547,7 +562,11 @@ def read_context_capture(args: argparse.Namespace, *, presentation: dict[str, An
             if output_limit is not None:
                 diagnostic = {key: result[key] for key in ("ok", "schema_version", "diagnostic_code")}
                 retry = {**diagnostic, "recovery_command": runtime_retry_command}
-                recovery = "Restore the runtime, then retry the same capture, selection and offset."
+                recovery = (
+                    "Restore the runtime and use an already pinned original reference; session lookup may advance."
+                    if context_dir else
+                    "Restore the runtime, then retry the same capture, selection and offset."
+                )
                 return _fit_context_read_failure(output_limit, result, {**retry, "reason": result["reason"]}, retry,
                     {**diagnostic, "reason": result["reason"], "recovery": recovery},
                     {**diagnostic, "recovery": recovery}, diagnostic)
