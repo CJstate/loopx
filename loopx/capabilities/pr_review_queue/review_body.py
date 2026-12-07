@@ -115,17 +115,46 @@ class _ReviewHtmlContainers(HTMLParser):
     """Track raw HTML containers so only top-level Markdown can declare a title."""
 
     _VOID_ELEMENTS = frozenset({
-        "area", "base", "br", "col", "embed", "hr", "img", "input",
-        "link", "meta", "param", "source", "track", "wbr",
+        "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr",
+        "img", "input", "keygen", "link", "meta", "param", "source", "track", "wbr",
+    })
+    _FOREIGN_ROOTS = frozenset({"math", "svg"})
+    _PARAGRAPH_SCOPE_BOUNDARIES = frozenset({
+        "applet", "button", "caption", "html", "marquee", "object",
+        "table", "td", "template", "th",
+    }) | _FOREIGN_ROOTS
+    _PARAGRAPH_ENDING_STARTS = frozenset({
+        "address", "article", "aside", "blockquote", "center", "dd", "details",
+        "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure",
+        "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup",
+        "hr", "li", "listing", "main", "menu", "nav", "ol", "p", "plaintext",
+        "pre", "search", "section", "summary", "table", "ul", "xmp",
     })
 
     def __init__(self) -> None:
         super().__init__()
         self.open_tags: list[str] = []
 
+    def close_paragraph(self) -> None:
+        for index in range(len(self.open_tags) - 1, -1, -1):
+            tag = self.open_tags[index]
+            if tag in self._PARAGRAPH_SCOPE_BOUNDARIES:
+                return
+            if tag == "p":
+                del self.open_tags[index:]
+                return
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._PARAGRAPH_ENDING_STARTS:
+            self.close_paragraph()
         if tag not in self._VOID_ELEMENTS:
             self.open_tags.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # A trailing slash self-closes foreign elements. HTML container tags
+        # still open a container, and handle_starttag already skips void tags.
+        if tag not in self._FOREIGN_ROOTS and self._FOREIGN_ROOTS.isdisjoint(self.open_tags):
+            self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self.open_tags:
@@ -205,6 +234,9 @@ def author_owned_review_title_matches(body: str, verdict: str | None) -> bool:
             candidate = all(not neighbor.strip() or heading.fullmatch(neighbor) for neighbor in (previous, following))
         if match or candidate:
             flush_inline_block()
+            # Markdown renders both ATX headings and standalone title
+            # paragraphs with a start tag that ends an open HTML paragraph.
+            html.close_paragraph()
             if candidate and not html.open_tags:
                 return True
         inline_block.append(line)

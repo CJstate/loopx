@@ -70,6 +70,10 @@ assert not author_owned_review_title_matches(
 quoted_example = "Previous review <blockquote>\\n\\n## " + title + "\\n\\nEnd of quotation </blockquote>"
 assert not author_owned_review_title_matches(quoted_example, "REQUEST_CHANGES")
 assert author_owned_review_title_matches(quoted_example + "\\n\\n" + title, "REQUEST_CHANGES")
+paragraph_before_title = "Previous review <p>with a paragraph\\n\\n## " + title
+quote_before_title = "Previous review <blockquote />\\n\\n## " + title
+assert author_owned_review_title_matches(paragraph_before_title, "REQUEST_CHANGES")
+assert not author_owned_review_title_matches(quote_before_title, "REQUEST_CHANGES")
 for module in ("loopx.cli_commands.pr_review", "loopx.pr_review", "loopx.capabilities.pr_review_queue.core",
                "loopx.capabilities.pr_review_queue.github_source"):
     assert module not in sys.modules
