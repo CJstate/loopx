@@ -187,6 +187,9 @@ def _page_output_size(page: dict[str, Any]) -> int:
     return len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + len(os.linesep)
 
 
+_MIN_CONTEXT_READ_OUTPUT_BYTES = _page_output_size({"ok": False})
+
+
 def _fit_context_read_failure(limit: int, *frames: dict[str, Any]) -> dict[str, Any]:
     for frame in frames:
         if _page_output_size(frame) <= limit:

@@ -130,6 +130,36 @@ def test_full_reader_stays_independent_of_selection_runtime(tmp_path, transporte
     assert transported_contexts == []
 
 
+def test_json_context_read_requires_room_for_the_smallest_failure(tmp_path, monkeypatch, capsys):
+    from loopx.cli_commands import quota_capture
+
+    path, raw, capture = captured_reader(tmp_path, {"stop": "Keep the original capture."})
+    args = ["--format", "json", "quota", "context-read", "--capture-file", str(path),
+        "--capture-sha256", capture.capture_sha256, "--select", "/stop", "--page-bytes", "256",
+        "--max-page-output-bytes"]
+    failure = '{"ok":false}'
+    minimum = len(failure.encode("utf-8")) + len(os.linesep)
+
+    def unexpected_read(*_args, **_kwargs):
+        pytest.fail("an impossible output budget must be rejected before reading")
+
+    with monkeypatch.context() as invalid:
+        invalid.setattr(quota_capture, "read_context_capture", unexpected_read)
+        assert cli.main([*args, str(minimum - 1)]) == 1
+    rejected = capsys.readouterr()
+    assert rejected.out == ""
+    assert f"at least {minimum} bytes" in rejected.err
+
+    def unavailable_tempdir():
+        raise FileNotFoundError("fixture runtime unavailable")
+
+    monkeypatch.setenv("LOOPX_EFFECT_RUNTIME_TRANSPORT", "tcp")
+    monkeypatch.setattr(tempfile, "gettempdir", unavailable_tempdir)
+    assert cli.main([*args, str(minimum)]) == 1
+    assert capsys.readouterr().out == failure + "\n"
+    assert path.read_bytes() == raw
+
+
 @pytest.mark.skipif(os.name != "posix", reason="execute the emitted POSIX reader command")
 @pytest.mark.parametrize("mode", ["explicit_cursor", "legacy_pinned_cursor", "session_lookup"])
 def test_selection_runtime_outage_retries_the_original_capture(tmp_path, monkeypatch, capsys, mode):

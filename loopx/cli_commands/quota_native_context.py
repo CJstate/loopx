@@ -41,9 +41,11 @@ from ..control_plane.turn_driver.native_context_profile import (
     native_context_page_budget,
 )
 from .quota_context_reader import (
+    _MIN_CONTEXT_READ_OUTPUT_BYTES,
     _capture_read_reference,
     _capture_selection_transport_template,
     _context_page_output_enabled,
+    _fit_context_read_failure,
     _saved_context_read_page,
     _validate_context_page_window,
     bind_capture_selection_transport,
@@ -592,7 +594,13 @@ def handle_native_context_command(args: argparse.Namespace, *, print_payload: Ca
     if getattr(args, "list_fields", False) and args.quota_command != "context-read":
         print_payload({"ok": False, "reason": "--list is only supported by context-read"}, args.format, str)
         return 1
-    has_output_limit = getattr(args, "max_page_output_bytes", None) is not None
+    output_limit = getattr(args, "max_page_output_bytes", None)
+    has_output_limit = output_limit is not None
+    if (args.quota_command == "context-read" and args.format == "json"
+            and output_limit is not None and 0 < output_limit < _MIN_CONTEXT_READ_OUTPUT_BYTES):
+        print(f"--max-page-output-bytes must be at least {_MIN_CONTEXT_READ_OUTPUT_BYTES} bytes for JSON context-read. "
+              "Increase the limit and retry the same capture.", file=sys.stderr)
+        return 1
     settlement_output = (args.quota_command == "spend-slot" and args.format == "json"
         and bool(getattr(args, "turn_instance_id", None)) and bool(getattr(args, "agent_id", None)))
     budget_scope_error = ("max-page-output-bytes is only supported by JSON context-read "
@@ -689,6 +697,9 @@ def handle_native_context_command(args: argparse.Namespace, *, print_payload: Ca
             reader_argv=current_loopx_cli_argv(),
             delivery_proof=delivery_proof,
         )
+        if (payload.get("ok") is False and args.format == "json"
+                and output_limit is not None and output_limit >= _MIN_CONTEXT_READ_OUTPUT_BYTES):
+            payload = _fit_context_read_failure(output_limit, payload)
         print_payload(payload, args.format, lambda value: str(value.get("content", value.get("reason", ""))))
         sys.stdout.flush()
         if payload.get("ok") is True:
