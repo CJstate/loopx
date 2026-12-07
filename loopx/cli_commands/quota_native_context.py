@@ -568,14 +568,14 @@ def handle_native_context_command(args: argparse.Namespace, *, print_payload: Ca
 
     output_limit = getattr(args, "max_page_output_bytes", None)
     has_output_limit = output_limit is not None
-    bounded_read = args.quota_command == "context-read" and args.format == "json" and has_output_limit
-    if bounded_read and 0 < output_limit < _MIN_CONTEXT_READ_OUTPUT_BYTES:
+    json_context_read = args.quota_command == "context-read" and args.format == "json"
+    if json_context_read and output_limit is not None and 0 < output_limit < _MIN_CONTEXT_READ_OUTPUT_BYTES:
         print(f"--max-page-output-bytes must be at least {_MIN_CONTEXT_READ_OUTPUT_BYTES} bytes for JSON context-read. "
               "Increase the limit and retry the same capture.", file=sys.stderr)
         return 1
 
     def fit_failure(payload: dict[str, Any]) -> dict[str, Any]:
-        if bounded_read and output_limit >= _MIN_CONTEXT_READ_OUTPUT_BYTES:
+        if json_context_read and output_limit is not None and output_limit >= _MIN_CONTEXT_READ_OUTPUT_BYTES:
             return _fit_context_read_failure(output_limit, payload)
         return payload
 
