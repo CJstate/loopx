@@ -16,7 +16,7 @@ from ...public_safe_text import (
     mask_http_url_paths,
 )
 from ...reasoning_effort import REASONING_EFFORTS
-from .markdown_images import FENCE_CLOSE, FENCE_OPEN, visible_markdown_lines
+from .markdown_images import FENCE_CLOSE, FENCE_OPEN, visible_inline_html_containers, visible_markdown_lines
 
 # Presentation aliases share the existing canonical section ids. They do not
 # broaden evidence matching to arbitrary headings that contain a Chinese word.
@@ -183,23 +183,33 @@ def author_owned_review_title_matches(body: str, verdict: str | None) -> bool:
     heading = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
     lines = visible_markdown_lines(body)
     html = _ReviewHtmlContainers()
+    inline_block: list[str] = []
+
+    def flush_inline_block() -> None:
+        for tag in visible_inline_html_containers("\n".join(inline_block)):
+            html.feed(tag)
+        inline_block.clear()
+
     for index, (depth, line, _, raw_html) in enumerate(lines):
-        if raw_html:
-            html.feed(line + "\n")
-            continue
-        if depth or html.open_tags or re.match(r"^ {0,3}[^ \t]", line) is None:
+        if raw_html or depth or not line.strip():
+            flush_inline_block()
+            if raw_html:
+                html.feed(line + "\n")
             continue
         match = heading.fullmatch(line)
-        if match and match[1] in titles:
-            return True
-        if line.strip() not in titles:
-            continue
-        # A bare title is its own paragraph. In particular, an unprefixed
-        # line can still be a continuation of the preceding Markdown quote.
-        previous = lines[index - 1][1] if index else ""
-        following = lines[index + 1][1] if index + 1 < len(lines) else ""
-        if all(not neighbor.strip() or heading.fullmatch(neighbor) for neighbor in (previous, following)):
-            return True
+        candidate = bool(match and match[1] in titles)
+        if not match and line.strip() in titles and re.match(r"^ {0,3}[^ \t]", line):
+            # A bare title must occupy its own paragraph.
+            previous = lines[index - 1][1] if index else ""
+            following = lines[index + 1][1] if index + 1 < len(lines) else ""
+            candidate = all(not neighbor.strip() or heading.fullmatch(neighbor) for neighbor in (previous, following))
+        if match or candidate:
+            flush_inline_block()
+            if candidate and not html.open_tags:
+                return True
+        inline_block.append(line)
+        if match:
+            flush_inline_block()
     return False
 
 
