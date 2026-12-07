@@ -211,3 +211,38 @@ def test_selection_runtime_outage_retries_the_original_capture(tmp_path, monkeyp
     assert page["eof"]
     assert json.loads("".join(pieces))["selections"] == [{"pointer": "/stop", "value": value["stop"]}]
     assert path.read_bytes() == raw
+
+
+@pytest.mark.skipif(os.name != "posix", reason="execute the emitted POSIX reader command")
+def test_selection_runtime_outage_fits_the_original_cli_output_budget(tmp_path, monkeypatch, capsys):
+    directory = tmp_path / ("a" * 180) / ("b" * 180) / ("c" * 180)
+    directory.mkdir(parents=True)
+    path, raw, capture = captured_reader(directory, {"stop": "保留原捕获。"})
+    monkeypatch.setenv("LOOPX_EFFECT_RUNTIME_TRANSPORT", "tcp")
+    command = context_capture_read_command(path, capture.capture_sha256, select=["/stop"], page_bytes=256)
+    argv = shlex.split(command)
+    args = argv[argv.index("--format"):]
+    assert cli.main(args) == 0
+    normal = capsys.readouterr().out
+    assert json.loads(normal)["eof"]
+    budget = len(normal.encode("utf-8")) + 8
+    args += ["--max-page-output-bytes", str(budget)]
+
+    def unavailable_tempdir():
+        raise FileNotFoundError("private-directory-name")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(tempfile, "gettempdir", unavailable_tempdir)
+        assert cli.main(args) == 1
+        output = capsys.readouterr().out
+
+    failure = json.loads(output)
+    assert len(output.encode("utf-8")) <= budget
+    assert failure["ok"] is False and failure["diagnostic_code"] == "runtime_request_failed"
+    assert "recovery_command" not in failure
+    assert "retry" in failure["recovery"] and "same capture" in failure["recovery"]
+    assert "private-directory-name" not in output
+    assert cli.main(args) == 0
+    restored = capsys.readouterr().out
+    assert restored == normal
+    assert path.read_bytes() == raw
