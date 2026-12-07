@@ -13,6 +13,17 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ...control_plane.effect_runtime import (
+    EffectRuntimeRemoteError,
+    EffectRuntimeStartupError,
+    effect_runtime_result,
+)
+from ...presentation.markdown import as_dict
+from .review_body import (
+    author_owned_review_title_matches,
+    check_review_body,
+    english_review_verdict,
+)
 from .selection_execution import normalize_fresh_audit_exact_heads
 
 GitHubJsonRunner = Callable[..., Any]
@@ -549,6 +560,69 @@ def attach_pr_review_details(
     return True
 
 
+def _exact_scope_commit_counts(row: Mapping[str, Any], *, cwd: Path) -> dict[str, int] | None:
+    """Read immutable parent history without fetching or trusting commit messages."""
+    base, head = row.get("baseRefOid"), row.get("headRefOid")
+    if any(not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid)
+           for oid in (base, head)):
+        return None
+    try:
+        if _read_git(["rev-parse", "--is-shallow-repository"], cwd=cwd).strip() != b"false":
+            return None
+        head_range = f"{base}..{head}"
+        return {
+            "commit_count": int(_read_git(["rev-list", "--count", head_range], cwd=cwd)),
+            "merge_commit_count": int(_read_git(["rev-list", "--merges", "--count", head_range], cwd=cwd)),
+        }
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _scope_request_changes_count(pr: Mapping[str, Any]) -> int | None:
+    reviews = pr.get("reviews")
+    if not isinstance(reviews, list) or (reviews and pr.get("reviews_complete") is not True):
+        return None
+    author = str(as_dict(pr.get("author")).get("login") or "").casefold()
+    changed_heads: set[str] = set()
+    for review in reviews:
+        if not isinstance(review, Mapping) or not isinstance(review.get("state"), str):
+            return None
+        state = review["state"].upper()
+        commit = as_dict(review.get("commit")).get("oid")
+        if state == "CHANGES_REQUESTED":
+            if not isinstance(commit, str) or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", commit):
+                return None
+            changed_heads.add(commit.casefold())
+        elif state == "COMMENTED" and author and str(
+            as_dict(review.get("author")).get("login") or ""
+        ).casefold() == author:
+            body = str(review.get("body") or "")
+            if (
+                isinstance(commit, str) and re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", commit)
+                and english_review_verdict(body) == "REQUEST_CHANGES"
+                and author_owned_review_title_matches(body, "REQUEST_CHANGES")
+                and check_review_body(body, head_oid=commit, behavior_bearing=False)["valid"]
+            ):
+                changed_heads.add(commit.casefold())
+    return len(changed_heads)
+
+
+def _assess_exact_scope_budget(row: dict[str, Any], *, cwd: Path) -> dict[str, Any] | None:
+    scale = {"changed_files": row.get("changedFiles"), "additions": row.get("additions"),
+             "deletions": row.get("deletions")}
+    if not all(type(value) is int and value >= 0 for value in scale.values()):
+        return None
+    try:
+        assessment = effect_runtime_result(
+            "capabilities.change_scope_budget.assess",
+            {**scale, **(_exact_scope_commit_counts(row, cwd=cwd) or {}),
+             "request_changes_rounds": _scope_request_changes_count(row)},
+        )
+        return assessment if isinstance(assessment, dict) else None
+    except (EffectRuntimeRemoteError, EffectRuntimeStartupError):
+        return None
+
+
 def scan_github_pull_request_targets(
     *,
     repository: str,
@@ -602,6 +676,7 @@ def scan_github_pull_request_targets(
         )
         if not details_ok:
             raise RuntimeError(f"target PR #{number} detail read was incomplete")
+        row["scope_budget"] = _assess_exact_scope_budget(row, cwd=cwd or Path.cwd())
         pull_requests.append(row)
 
     return {

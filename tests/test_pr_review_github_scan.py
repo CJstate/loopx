@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -422,6 +423,66 @@ def test_exact_target_read_skips_lifecycle_queue_scan(monkeypatch) -> None:
     assert len(calls) == 4
     assert all(call[:2] == ["pr", "view"] for call in calls)
     assert not any(call[:2] == ["pr", "list"] for call in calls)
+
+
+@pytest.mark.parametrize("merge_history", [True, False])
+def test_exact_target_scope_budget_uses_git_parents_not_commit_titles(tmp_path, merge_history):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Scope Test")
+    git("config", "user.email", "scope-test@example.invalid")
+    git("commit", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "observations.txt").write_text("observation\n" * 853, encoding="utf-8")
+    git("add", "observations.txt")
+    git("commit", "-m", "observations")
+    head = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    for number in range(3):
+        if merge_history:
+            side = git("commit-tree", tree, "-p", base, "-m", f"Independent side {number}")
+            head = git("commit-tree", tree, "-p", head, "-p", side, "-m", f"Integrate side {number}")
+        else:
+            head = git("commit-tree", tree, "-p", head, "-m", f"Merge prose only {number}")
+    row = _rows()[0] | {"headRefOid": head, "baseRefOid": base, "additions": 853, "deletions": 0}
+
+    def provider(args, *, cwd):
+        assert args[:2] == ["pr", "view"]
+        if "number" in args[args.index("--json") + 1].split(","):
+            return dict(row)
+        return _fake_run_gh_json(args, cwd=cwd) | row | {"commits": [
+            {"oid": head, "messageHeadline": "Merge prose only"}
+        ]}
+
+    scan = github_source_module.scan_github_pull_request_targets(
+        repository="owner/repo", exact_heads=[f"1@{head}"], cwd=tmp_path,
+        run_gh_json=provider, wait_for_ci=False,
+    )
+    budget = scan["pull_requests"][0]["scope_budget"]
+    assert budget["merge_commit_count"] == (3 if merge_history else 0)
+    assert budget["status"] == ("large_scope" if merge_history else "within_budget")
+    unknown = github_source_module._assess_exact_scope_budget(row | {"reviews": []}, cwd=tmp_path / "missing")
+    assert unknown["merge_commit_count"] is None
+    assert unknown["commit_count"] is None
+    assert unknown["request_changes_rounds"] == 0
+    assert unknown["history_complete"] is False
+
+
+def test_scope_budget_counts_qualified_review_facts_and_ignores_quotes():
+    fallback = _full_review_body(HEAD_1, verdict="REQUEST_CHANGES", author_fallback=True)
+    identity = {"commit": {"oid": HEAD_1}, "author": {"login": "contributor"}, "state": "COMMENTED"}
+    rows = [identity | {"body": "```md\n" + fallback + "\n```"} for _ in range(5)]
+    rows += [identity | {"body": fallback, "author": {"login": "peer"}}]
+    rows += [identity | {"body": fallback, "commit": {"oid": HEAD_2}}]
+    rows += [identity | {"body": fallback.replace("REQUEST_CHANGES", "APPROVE")}]
+    rows += [identity | {"body": fallback}]
+    rows += [{"state": "CHANGES_REQUESTED", "commit": {"oid": HEAD_2}}] * 2
+    pr = {"reviews": rows, "author": {"login": "contributor"}, "reviews_complete": True}
+    assert github_source_module._scope_request_changes_count(pr) == 2
+    assert github_source_module._scope_request_changes_count(pr | {"reviews_complete": False}) is None
+    assert github_source_module._scope_request_changes_count(pr | {"reviews": [{"state": "CHANGES_REQUESTED"}]}) is None
 
 
 def test_exact_target_read_fails_closed_when_remote_head_changed(
