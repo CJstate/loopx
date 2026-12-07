@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from typing import Any
 
 from ...reasoning_effort import REASONING_EFFORTS
+from .markdown_images import FENCE_CLOSE, FENCE_OPEN, visible_markdown_lines
 
 # Presentation aliases share the existing canonical section ids. They do not
 # broaden evidence matching to arbitrary headings that contain a Chinese word.
@@ -19,8 +21,6 @@ REVIEW_SECTION_TITLES = {
     "我的整体评价": "我的整体评价 / Verdict",
 }
 REQUIRED_FINAL_SECTIONS = list(REVIEW_SECTION_TITLES)
-FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 AUTHOR_OWNED_APPROVAL_FALLBACK_TITLE = (
     "Approval conclusion (author-owned PR; GitHub blocks formal self-approval)"
 )
@@ -59,6 +59,23 @@ def _english_verdicts(body: str) -> list[str]:
         if match:
             verdicts.append(match.group(1).upper())
     return verdicts
+
+
+class _ReviewExampleContainers(HTMLParser):
+    """Track HTML quotes and preformatted blocks across Markdown paragraphs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open_tags: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"blockquote", "pre"}:
+            self.open_tags.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.open_tags:
+            while self.open_tags.pop() != tag:
+                pass
 
 
 def _visible_lines(body: str) -> Iterator[str]:
@@ -105,13 +122,17 @@ def author_owned_review_title_matches(body: str, verdict: str | None) -> bool:
         "APPROVE": AUTHOR_OWNED_APPROVAL_FALLBACK_TITLE,
         "REQUEST_CHANGES": AUTHOR_OWNED_REQUEST_CHANGES_FALLBACK_TITLE,
     }.get(verdict or "")
-    if expected is None:
+    if expected is None or expected not in body:
         return False
     titles = {expected, f"**{expected}**", f"__{expected}__"}
     heading = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
-    lines = list(_visible_lines(body))
-    for index, line in enumerate(lines):
-        if re.match(r"^ {0,3}[^ \t]", line) is None:
+    lines = visible_markdown_lines(body)
+    examples = _ReviewExampleContainers()
+    for index, (depth, line, _, raw_html) in enumerate(lines):
+        if raw_html:
+            examples.feed(line + "\n")
+            continue
+        if depth or examples.open_tags or re.match(r"^ {0,3}[^ \t]", line) is None:
             continue
         match = heading.fullmatch(line)
         if match and match[1] in titles:
@@ -120,8 +141,8 @@ def author_owned_review_title_matches(body: str, verdict: str | None) -> bool:
             continue
         # A bare title is its own paragraph. In particular, an unprefixed
         # line can still be a continuation of the preceding Markdown quote.
-        previous = lines[index - 1] if index else ""
-        following = lines[index + 1] if index + 1 < len(lines) else ""
+        previous = lines[index - 1][1] if index else ""
+        following = lines[index + 1][1] if index + 1 < len(lines) else ""
         if all(not neighbor.strip() or heading.fullmatch(neighbor) for neighbor in (previous, following)):
             return True
     return False

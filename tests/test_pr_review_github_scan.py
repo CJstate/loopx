@@ -485,27 +485,49 @@ def test_scope_budget_counts_qualified_review_facts_and_ignores_quotes():
     assert github_source_module._scope_request_changes_count(pr | {"reviews": [{"state": "CHANGES_REQUESTED"}]}) is None
 
 
-@pytest.mark.parametrize("quote", ["block", "inline", "lazy_block"])
-def test_scope_budget_does_not_escalate_for_quoted_fallback_titles(tmp_path, quote):
+@pytest.mark.parametrize(("placement", "counted"), [
+    ("inline", False),
+    ("block", False),
+    ("lazy_block", False),
+    ("html_quote", False),
+    ("html_pre", False),
+    ("html_nested", False),
+    ("html_inline_close_example", False),
+    ("html_then_declaration", True),
+    ("escaped_example_then_declaration", True),
+    ("bare", True),
+    ("heading", True),
+    ("strong", True),
+])
+def test_scope_budget_counts_only_declared_fallback_titles(tmp_path, placement, counted):
     reviews = []
     for number in range(1, 6):
         head = hex(number)[2:] * 40
         fallback = _full_review_body(head, verdict="REQUEST_CHANGES", author_fallback=True)
         title, content = fallback.split("\n", 1)
-        quoted_title = {
+        placed_title = {
             "block": f"> {title}",
             "inline": f"The previous review contains the title {title} for this case.",
             "lazy_block": f"> The previous review says\n{title}",
-        }[quote]
+            "html_quote": f'<blockquote cite="https://example.test/review">\n\n{title}\n\n</blockquote>',
+            "html_pre": f"<pre>\n\n{title}\n\n</pre>",
+            "html_nested": f"<div><BLOCKQUOTE>\n\n<pre>\n\n{title}\n\n</pre>\n\n</BLOCKQUOTE></div>",
+            "html_inline_close_example": f"<blockquote>\n\n`</blockquote>`\n\n{title}\n\n</blockquote>",
+            "html_then_declaration": f"<blockquote>\n\nexample\n\n</blockquote>\n\n{title}",
+            "escaped_example_then_declaration": f"`<blockquote>`\n\n{title}",
+            "bare": title,
+            "heading": f"## {title}",
+            "strong": f"**{title}**",
+        }[placement]
         reviews.append({"state": "COMMENTED", "author": {"login": "contributor"},
-                        "commit": {"oid": head}, "body": f"{quoted_title}\n{content}"})
+                        "commit": {"oid": head}, "body": f"{placed_title}\n{content}"})
     row = {
         "changedFiles": 1, "additions": 1200, "deletions": 0,
         "author": {"login": "contributor"}, "reviews": reviews, "reviews_complete": True,
     }
     budget = github_source_module._assess_exact_scope_budget(row, cwd=tmp_path)
-    assert budget["request_changes_rounds"] == 0
-    assert budget["status"] == "elevated_scope"
+    assert budget["request_changes_rounds"] == (5 if counted else 0)
+    assert budget["status"] == ("large_scope" if counted else "elevated_scope")
 
 
 @pytest.mark.parametrize("complete_history", [True, False])

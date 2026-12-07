@@ -18,7 +18,7 @@ def test_review_source_stages_the_existing_execution_owners(tmp_path):
     review = source / "loopx/capabilities/pr_review_queue"
     assert {path.name for path in review.glob("*.py")}.isdisjoint({
         "__init__.py", "catalog_entry.py", "goal_configuration.py", "machine_defaults.py",
-        "order.py", "review_body.py", "scheduling.py",
+        "markdown_images.py", "order.py", "review_body.py", "scheduling.py",
     })
     assert (review / "core.py").is_file()
     assert (review / "experiences/pr-5944-review-frame.md").is_file()
@@ -59,6 +59,14 @@ assert (find_spec("loopx.cli_commands.pr_review") is not None) is installed
 assert main(["capability", "show", "pull-request-review", "--format", "json"]) == 0
 from loopx.capabilities.pr_review_queue.goal_configuration import configuration_summary
 assert configuration_summary({}) is None
+from loopx.capabilities.pr_review_queue.review_body import (
+    AUTHOR_OWNED_REQUEST_CHANGES_FALLBACK_TITLE as title,
+    author_owned_review_title_matches,
+)
+assert author_owned_review_title_matches(title, "REQUEST_CHANGES")
+assert not author_owned_review_title_matches(
+    "<blockquote>\\n\\n" + title + "\\n\\n</blockquote>", "REQUEST_CHANGES",
+)
 for module in ("loopx.cli_commands.pr_review", "loopx.pr_review", "loopx.capabilities.pr_review_queue.core",
                "loopx.capabilities.pr_review_queue.github_source"):
     assert module not in sys.modules
