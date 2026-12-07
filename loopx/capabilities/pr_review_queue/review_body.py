@@ -61,15 +61,20 @@ def _english_verdicts(body: str) -> list[str]:
     return verdicts
 
 
-class _ReviewExampleContainers(HTMLParser):
-    """Track HTML quotes and preformatted blocks across Markdown paragraphs."""
+class _ReviewHtmlContainers(HTMLParser):
+    """Track raw HTML containers so only top-level Markdown can declare a title."""
+
+    _VOID_ELEMENTS = frozenset({
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    })
 
     def __init__(self) -> None:
         super().__init__()
         self.open_tags: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"blockquote", "pre"}:
+        if tag not in self._VOID_ELEMENTS:
             self.open_tags.append(tag)
 
     def handle_endtag(self, tag: str) -> None:
@@ -127,12 +132,12 @@ def author_owned_review_title_matches(body: str, verdict: str | None) -> bool:
     titles = {expected, f"**{expected}**", f"__{expected}__"}
     heading = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
     lines = visible_markdown_lines(body)
-    examples = _ReviewExampleContainers()
+    html = _ReviewHtmlContainers()
     for index, (depth, line, _, raw_html) in enumerate(lines):
         if raw_html:
-            examples.feed(line + "\n")
+            html.feed(line + "\n")
             continue
-        if depth or examples.open_tags or re.match(r"^ {0,3}[^ \t]", line) is None:
+        if depth or html.open_tags or re.match(r"^ {0,3}[^ \t]", line) is None:
             continue
         match = heading.fullmatch(line)
         if match and match[1] in titles:

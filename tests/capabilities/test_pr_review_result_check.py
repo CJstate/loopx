@@ -805,6 +805,8 @@ def test_semantic_change_needs_authorization_beyond_a_compression_target():
     (True, "APPROVE", "    Approval conclusion (author-owned PR; GitHub blocks formal self-approval)", False),
     (True, "APPROVE", "<blockquote>\n\nApproval conclusion (author-owned PR; GitHub blocks formal self-approval)\n\n</blockquote>", False),
     (True, "APPROVE", "<pre>\n\nApproval conclusion (author-owned PR; GitHub blocks formal self-approval)\n\n</pre>", False),
+    (True, "APPROVE", "<div><code>\n\nApproval conclusion (author-owned PR; GitHub blocks formal self-approval)\n\n</code></div>", False),
+    (True, "APPROVE", "<table><tr><td>\n\nApproval conclusion (author-owned PR; GitHub blocks formal self-approval)\n\n</td></tr></table>", False),
     (True, "APPROVE", "Approval conclusion", False),
     (True, "APPROVE", "", False),
     (True, "APPROVE", "Request changes conclusion (author-owned PR; GitHub blocks formal self-review)", False),
